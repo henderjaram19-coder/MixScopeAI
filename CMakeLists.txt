@@ -9,9 +9,10 @@ FetchContent_MakeAvailable(JUCE)
 juce_add_plugin(MixScopeAI PRODUCT_NAME "MixScopeAI" COMPANY_NAME "MixScope"
   BUNDLE_ID com.mixscope.ai PLUGIN_MANUFACTURER_CODE Mxsc PLUGIN_CODE Mxs1
   FORMATS VST3 AU Standalone VST3_CATEGORIES Fx Analyzer)
+juce_add_binary_data(MixScopeData SOURCES Source/mixscope_v2.sh)
 target_sources(MixScopeAI PRIVATE Source/Plugin.cpp)
 target_compile_definitions(MixScopeAI PUBLIC JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_VST3_CAN_REPLACE_VST2=0)
-target_link_libraries(MixScopeAI PRIVATE juce::juce_audio_utils
+target_link_libraries(MixScopeAI PRIVATE MixScopeData juce::juce_audio_utils
   PUBLIC juce::juce_recommended_config_flags juce::juce_recommended_lto_flags juce::juce_recommended_warning_flags)
 enable_testing()
 add_executable(meter_test Tests/meter_test.cpp)
