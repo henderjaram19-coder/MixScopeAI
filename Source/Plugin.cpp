@@ -1,5 +1,6 @@
 #include <juce_audio_utils/juce_audio_utils.h>
 #include <mutex>
+#include "BinaryData.h"
 #include "Meter.h"
 
 struct Track {
@@ -69,6 +70,21 @@ public:
             std::lock_guard<std::mutex> g (lock);
             if (gen == generation) { selection = result; progress = 1; }
         });
+    }
+    // Separacion por elementos: ejecuta el script incluido, sin bloquear audio ni interfaz
+    juce::File stemsScript, stemsLog;
+    std::unique_ptr<juce::ChildProcess> stems;
+    bool startElements() {
+        std::shared_ptr<const Track> t;
+        { std::lock_guard<std::mutex> g (lock); t = track; }
+        if (t == nullptr || (stems != nullptr && stems->isRunning())) return false;
+        const auto tmp = juce::File::getSpecialLocation (juce::File::tempDirectory);
+        stemsScript = tmp.getChildFile ("mixscope_v2.sh");
+        stemsLog = tmp.getNonexistentChildFile ("mixscope", ".log");
+        stemsScript.replaceWithData (BinaryData::mixscope_v2_sh, (size_t) BinaryData::mixscope_v2_shSize);
+        stems = std::make_unique<juce::ChildProcess>();
+        return stems->start (juce::StringArray { "/bin/bash", "-c", "PYTHONUNBUFFERED=1 /bin/bash \"$0\" \"$1\" > \"$2\" 2>&1",
+                             stemsScript.getFullPathName(), t->file.getFullPathName(), stemsLog.getFullPathName() }, 0);
     }
     void cancel() { ++generation; progress = 1; }
     void setPosition (long p) { pos = p; seek = true; }
@@ -141,7 +157,7 @@ private:
 class Editor : public juce::AudioProcessorEditor, public juce::FileDragAndDropTarget, private juce::Timer {
 public:
     explicit Editor (Processor& p) : AudioProcessorEditor (p), proc (p) {
-        for (auto* b : { &open, &play, &loopButton, &analyse, &cancel }) addAndMakeVisible (b);
+        for (auto* b : { &open, &play, &loopButton, &analyse, &cancel, &elements }) addAndMakeVisible (b);
         loopButton.setClickingTogglesState (true);
         loopButton.setToggleState (proc.loop, juce::dontSendNotification);
         loopButton.setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xff7a4dff));
@@ -154,8 +170,14 @@ public:
         loopButton.onClick = [this] { proc.loop = loopButton.getToggleState(); };
         analyse.onClick = [this] { proc.analyseSelection(); };
         cancel.onClick = [this] { proc.cancel(); };
+        elements.onClick = [this] {
+            if (showTable) { showTable = false; return; }
+            table.clear(); showTable = true; waiting = proc.startElements();
+            if (! waiting && proc.stems != nullptr && proc.stems->isRunning()) waiting = true;
+            if (! waiting) note = "Primero abre una cancion";
+        };
         setResizable (true, true);
-        setResizeLimits (640, 420, 2400, 1600);
+        setResizeLimits (760, 420, 2400, 1600);
         setSize (900, 560);
         startTimerHz (30);
     }
@@ -165,7 +187,7 @@ public:
 
     void resized() override {
         auto row = getLocalBounds().reduced (12).removeFromTop (30);
-        for (auto* b : { &open, &play, &loopButton, &analyse, &cancel })
+        for (auto* b : { &open, &play, &loopButton, &analyse, &cancel, &elements })
             b->setBounds (row.removeFromLeft (120).reduced (3, 0));
     }
 
@@ -174,6 +196,18 @@ public:
         std::lock_guard<std::mutex> lk (proc.lock);
         auto area = getLocalBounds().reduced (12).withTrimmedTop (38);
         g.setColour (juce::Colours::white);
+        if (showTable) {
+            wave = {};
+            g.drawFittedText (note, area.removeFromTop (44), juce::Justification::left, 2);
+            const int cols[] { 0, 1, 2, 3, 4, 5, 6 };
+            for (auto& row : table) {
+                auto r = area.removeFromTop (22);
+                const int w = r.getWidth() / 8;
+                for (int c : cols)
+                    g.drawText (row[c], r.removeFromLeft (c == 0 ? w * 2 : w), juce::Justification::left);
+            }
+            return;
+        }
         const float pr = proc.progress;
         g.drawText (pr < 1 ? "Analizando " + juce::String ((int) (pr * 100)) + " %" : proc.status,
                     area.removeFromTop (22), juce::Justification::left);
@@ -254,11 +288,38 @@ private:
         const double f = juce::jlimit (0.0, 1.0, (double) (x - wave.getX()) / wave.getWidth());
         return std::min ((long) shown->audio.getNumSamples() - 1, viewStart + (long) (f * viewLen));
     }
-    void timerCallback() override { play.setButtonText (proc.playing ? "Pausa" : "Reproducir"); repaint(); }
+    void timerCallback() override {
+        play.setButtonText (proc.playing ? "Pausa" : "Reproducir");
+        elements.setButtonText (showTable ? "Ver onda" : "Elementos");
+        if (waiting) readElements();
+        repaint();
+    }
+    void readElements() {
+        const auto log = proc.stemsLog.loadFileAsString();
+        const bool running = proc.stems != nullptr && proc.stems->isRunning();
+        note = log.contains ("2/2") ? "Separando la bateria (2/2)..." : log.contains ("1/2")
+                 ? "Separando instrumentos (1/2)..." : "Preparando (la primera vez tarda mas)...";
+        if (running) return;
+        waiting = false;
+        if (! log.contains ("Listo: ")) { note = "Fallo el analisis. Registro: " + proc.stemsLog.getFullPathName(); return; }
+        const juce::File folder (log.fromLastOccurrenceOf ("Listo: ", false, false).upToFirstOccurrenceOf ("\n", false, false).trim());
+        juce::StringArray lines;
+        lines.addLines (folder.getChildFile ("niveles.csv").loadFileAsString());
+        for (auto& line : lines) {
+            juce::StringArray cells;
+            cells.addTokens (line, ",", "\"");
+            for (auto& c : cells) c = c.unquoted();
+            if (cells.size() >= 7) table.push_back (cells);
+        }
+        note = folder.getFileName() + "  (elementos: estimacion por IA)";
+    }
 
     Processor& proc;
     juce::TextButton open { "Abrir" }, play { "Reproducir" }, loopButton { "Loop" },
-                     analyse { "Medir seleccion" }, cancel { "Cancelar" };
+                     analyse { "Medir seleccion" }, cancel { "Cancelar" }, elements { "Elementos" };
+    std::vector<juce::StringArray> table;
+    juce::String note;
+    bool showTable = false, waiting = false;
     std::unique_ptr<juce::FileChooser> chooser;
     std::shared_ptr<const Track> shown;
     juce::Rectangle<int> wave;
