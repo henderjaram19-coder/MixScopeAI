@@ -2,8 +2,8 @@ name: build-macos
 on: workflow_dispatch
 jobs:
   build:
-    runs-on: macos-15
-    timeout-minutes: 30
+    runs-on: macos-15-intel
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - run: bash build_macos.sh
