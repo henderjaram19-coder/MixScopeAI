@@ -5,8 +5,13 @@ jobs:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
-      - run: cmake -B build -DCMAKE_BUILD_TYPE=Release
-      - run: cmake --build build -j 4
+      - name: Compilar VISION X
+        run: |
+          f=$(grep -rl "project(VisionX" --include=CMakeLists.txt . | head -n 1)
+          test -n "$f" || { echo "error: no encuentro el CMakeLists.txt de VISION X"; exit 1; }
+          echo "Usando $f"
+          cmake -S "$(dirname "$f")" -B build -DCMAKE_BUILD_TYPE=Release
+          cmake --build build -j 4
       - run: ctest --test-dir build --output-on-failure
       - run: cd build/VisionX_artefacts/Release && zip -ry ../../../VisionX-macOS.zip VST3 AU
       - uses: actions/upload-artifact@v4
